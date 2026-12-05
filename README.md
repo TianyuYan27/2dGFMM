@@ -4,7 +4,7 @@
 
 Repeatedly measured functional data arise when a curve is recorded on a dense grid at each of a series of visits, as with minute-level physical activity across days of the week, or daily temperature across latitudes. Most existing functional mixed models target continuous responses. Discrete curves, such as an active-versus-sedentary indicator, are common in wearable-device studies and need a generalized model.
 
-This repository implements a generalized two-dimensional functional mixed model (2dGFMM) for Gaussian and dichotomous functional responses. Bivariate coefficient functions are estimated by a two-stage M-estimator: a pointwise regression at each grid point, followed by a bivariate smoother. Subject-level bootstrap then builds pointwise confidence bands, simultaneous confidence bands, and a test of \(H_0:\beta(s,t)=0\). The two families have separate entry points. For Gaussian responses `gfmm2d_gaussian()` uses ordinary least squares (TSE-OLS) or Huber regression (TSE-Huber). For dichotomous responses `gfmm2d_binomial()` uses a logistic-normal integral link, with maximum likelihood (TSE-ML) or robust quasi-likelihood (TSE-RQL).
+This repository implements a generalized two-dimensional functional mixed model (2dGFMM) for Gaussian and dichotomous functional responses. Bivariate coefficient functions are estimated by a two-stage M-estimator: a pointwise regression at each grid point, followed by a bivariate smoother. Subject-level bootstrap then builds pointwise confidence bands, simultaneous confidence bands, and a test of $H_0:\beta(s,t)=0$. The two families have separate entry points. For Gaussian responses `gfmm2d_gaussian()` uses ordinary least squares (TSE-OLS) or Huber regression (TSE-Huber). For dichotomous responses `gfmm2d_binomial()` uses a logistic-normal integral link, with maximum likelihood (TSE-ML) or robust quasi-likelihood (TSE-RQL).
 
 Install the R packages once if they are missing:
 
@@ -26,6 +26,7 @@ gfmm2d_gaussian(formula, data, S, robust = TRUE,
                 smoother = "sandwich", knots = NULL, analytic = FALSE,
                 bootstrap.opt = list(B = 50, M = 10000, method = "nonparametric"),
                 bandwidth.control = list(d = 2, adjust = NULL, correct = 1),
+                scb.control = list(gamma = 1.2, null.scale = 2.4),
                 pcb = TRUE, scb = FALSE, parallel = FALSE, silence = FALSE)
 
 gfmm2d_binomial(formula, data, S, robust = FALSE,
@@ -33,6 +34,7 @@ gfmm2d_binomial(formula, data, S, robust = FALSE,
                 variance.control = list(window = c(1, 3), hs = NULL, ht = NULL, nAGQ = 7L),
                 bootstrap.opt = list(B = 50, M = 10000, method = "nonparametric"),
                 bandwidth.control = list(d = 2, adjust = NULL),
+                scb.control = list(gamma = 1.5, null.scale = 3.2),
                 gh.n = 40L, robust.c = 1.345, robust.wx = "none",
                 pcb = TRUE, scb = FALSE, parallel = FALSE, silence = FALSE,
                 keep_diagnostics = TRUE)
@@ -48,10 +50,11 @@ gfmm2d_binomial(formula, data, S, robust = FALSE,
 * `knots`: `c(Sknots, Tknots)`.
 * `bootstrap.opt`: `B` is the number of subject-level bootstrap replicates; `M` is the number of draws used for simultaneous bands; `method` must be `"nonparametric"`.
 * `pcb`, `scb`: estimate pointwise and simultaneous bands.
+* `scb.control`: `gamma` inflates the reported standard error (default 1.2 Gaussian, 1.5 dichotomous); `null.scale` divides the simulated sup-null covariance (default 2.4 Gaussian, 3.2 dichotomous). A non-NULL `bandwidth.control$adjust` overrides `null.scale`.
 * `parallel`: `TRUE` only on Linux or Mac.
 * `silence`: suppress the step log.
 * `analytic` (Gaussian only): analytic covariance instead of the bootstrap; much faster and available only in `gfmm2d_gaussian()`.
-* `eta.var` (dichotomous only): the latent variance surface \(v(s,t)\). If `NULL`, it is estimated once from a local random-intercept model controlled by `variance.control`; supplying a scalar or an \(S \times T\) matrix skips that step. `lme4` is needed only when it is estimated.
+* `eta.var` (dichotomous only): the latent variance surface $v(s,t)$. If `NULL`, it is estimated once from a local random-intercept model controlled by `variance.control`; supplying a scalar or an $S \times T$ matrix skips that step. `lme4` is needed only when it is estimated.
 * `variance.control` (dichotomous only): `window = c(hs, ht)` sets the local window on the visit and time axes; `hs`/`ht` override the two half-widths; `nAGQ` sets the adaptive Gauss-Hermite nodes of `glmer`.
 * `gh.n`, `robust.c`, `robust.wx` (dichotomous only): Gauss-Hermite nodes for the integral link, the Huber tuning constant, and the leverage weighting (`"none"` or `"covMcd"`).
 
@@ -60,7 +63,7 @@ gfmm2d_binomial(formula, data, S, robust = FALSE,
 * `betaHat`: list of estimated bivariate coefficient surfaces.
 * `betaHat.cov`: covariance array of those surfaces.
 * `qn`: simultaneous-band multiplier. It is zero when only pointwise bands are requested.
-* `vm`: bootstrap draws used by `pvalues.gfmm2d()`.
+* `vm`: bootstrap draws used by the p-value tests.
 * `eta.var` (dichotomous only): the variance surface used, with diagnostics in `variance_diagnostics` and `variance_summary`.
 
 ## `pvalues.gfmm2d`
@@ -69,7 +72,7 @@ gfmm2d_binomial(formula, data, S, robust = FALSE,
 
 $$H_0:\beta_p(s,t)=c\quad\text{for every }(s,t),$$
 
-one coefficient surface at a time. The fit has to be run with `scb = TRUE`. The p-value is the smallest \(\alpha\) at which the simultaneous band of level \(1-\alpha\) excludes the constant surface \(c\). A binary search reads that \(\alpha\) from the Monte Carlo draws stored in `fit$vm`.
+one coefficient surface at a time. The fit has to be run with `scb = TRUE`, because the test inverts the simultaneous band stored in `fit$vm`.
 
 ```r
 fit <- gfmm2d_gaussian(
@@ -78,18 +81,24 @@ fit <- gfmm2d_gaussian(
   bootstrap.opt = list(B = 50, M = 10000, method = "nonparametric"),
   pcb = TRUE, scb = TRUE
 )
-pvalues.gfmm2d(fit, const = 0, tol = 0.001, delta = 0)
+pvalues.gfmm2d(fit, const = 0)
 ```
 
-* `const`: the constant \(c\). The default `0` tests no association.
-* `tol`: width at which the binary search stops. The demos use `0.001`; the function default is `0.01`.
-* `delta`: the demos pass `0`. The p-value is then the smaller of the two one-sided critical levels, so either side of the band can reject. The default `0.6` is a correction used only when those two levels are close; `sig_level` (default `0.05`) enters only in that correction.
+* `const`: the constant $c$. The default `0` tests no association.
 
-The return value is a numeric vector in formula order: intercept, then each covariate. While it searches, the function prints `alpha_low` and `alpha_high` for that coefficient. With `tol = 0.001` the search cannot go below \(1/2048\approx 0.000488\) or above \(1-1/2048\approx 0.999512\). A reported `0.000488` means the band excludes \(c\) at every level the search can resolve.
+The p-value is the smallest significance level $\alpha$ at which the $(1-\alpha)$ simultaneous band excludes $c$ somewhere on the grid. `pvalues.gfmm2d()` reads it exactly from the Monte Carlo draws:
+
+$$p=\frac{1+\sum_{m=1}^{M}\mathbf{1}\left(v_m \ge \max_{s,t}|\hat\beta(s,t)-c|/\mathrm{se}(s,t)\right)}{M+1},$$
+
+so the smallest attainable value is $1/(M+1)$ — $0.0001$ with the default $M=10000$ — and a reported $0.0001$ means every simulated null draw is smaller than the observed statistic.
+
+`pvalues.gfmm2d_bisection()` computes the same p-value by inverting the band with two binary searches, one for each side. It uses the empirical quantile that matches $P(v_m \ge t)$ and snaps the result to the nearest attainable value $(r+1)/(M+1)$, so the two functions agree by construction.
+
+The return value is a numeric vector in formula order: intercept, then each covariate.
 
 ## Spanish Summer Temperature
 
-Daily temperature from the Spanish Meteorological Agency, summers 2003–2023, is regressed on a post-2008 year indicator, CO\(_2\) emissions, wind speed, and maximum precipitation. Latitude is the longitudinal index and day within June–September is the functional index. Stations are restricted to altitudes 30–650 m and longitudes at or east of \(-13\).
+Daily temperature from the Spanish Meteorological Agency, summers 2003–2023, is regressed on a post-2008 year indicator, CO$_2$ emissions, wind speed, and maximum precipitation. Latitude is the longitudinal index and day within June–September is the functional index. Stations are restricted to altitudes 30–650 m and longitudes at or east of $-13$.
 
 The demo reads `data/aemet_dat.RData`, which is **not shipped** with the repository. Build it once from AEMET OpenData (a free API key is needed only for this step):
 
@@ -105,7 +114,7 @@ Then run the demo:
 Rscript demo_aemet.R
 ```
 
-The fit is Gaussian TSE-OLS with the tensor-product smoother, \(B=50\), and \(M=10000\).
+The fit is Gaussian TSE-OLS with the tensor-product smoother, $B=50$, and $M=10000$.
 
 ### Estimation
 
@@ -117,13 +126,13 @@ Marginal slices are saved as `output/aemet/temp_altitude_ols_day.jpeg` and `outp
 
 ### Hypothesis testing
 
-The test of \(H_0:\beta(s,t)=0\), in the order intercept, year after 2008, CO\(_2\), wind, maximum precipitation, returns
+The test of $H_0:\beta(s,t)=0$, in the order intercept, year after 2008, CO$_2$, wind, maximum precipitation, returns
 
 ```
-0.000488  0.005371  0.000488  0.000488  0.022949
+0.000100  0.005499  0.001100  0.000100  0.022798
 ```
 
-All five reject a zero surface at level \(0.05\). The intercept is a summer temperature, so its band lies above zero and the p-value is the search floor. Maximum precipitation is the weakest of the five: part of that surface is negative enough for the band to exclude zero at \(\alpha=0.023\). The heat map below marks the grid points where the simultaneous band excludes zero, colored by the sign of the estimate.
+This is the same for `pvalues.gfmm2d_bisection()`. All five reject a zero surface at level $0.05$. The intercept is a summer temperature, so its band lies well above zero and the p-value is the Monte Carlo floor. Maximum precipitation is the weakest of the five: part of that surface is negative enough for the band to exclude zero at $\alpha=0.023$. The heat map below marks the grid points where the simultaneous band excludes zero, colored by the sign of the estimate.
 
 <p float="left">
   <img src="output/aemet/temp_altitude_ols.jpeg" width="720" />
@@ -131,11 +140,11 @@ All five reject a zero surface at level \(0.05\). The intercept is a summer temp
 
 ## Synthetic Example
 
-One Gaussian sample and one dichotomous sample are drawn with seed `123`, \(n=50\), \(S=10\), and \(T=100\):
+One Gaussian sample and one dichotomous sample are drawn with seed `123`, $n=50$, $S=10$, and $T=100$:
 
-$$g\{E[Y_i(s,t)\mid X_i]\}=\beta_0(s,t)+X_i(s)\beta_1(s,t)+\eta_i(s,t),\qquad s,t\in[0,1].$$
+$$g\lbrace E[Y_i(s,t)\mid X_i]\rbrace=\beta_0(s,t)+X_i(s)\beta_1(s,t)+\eta_i(s,t),\qquad s,t\in[0,1].$$
 
-The link \(g\) is the identity for a Gaussian response and the logit for a dichotomous response. Dichotomous coefficient surfaces are multiplied by \(0.25\) before the responses are drawn. Both samples use \(\mathrm{SNR}_B=\mathrm{SNR}_\epsilon=1\), bootstrap \(B=50\), and \(M=10000\).
+The link $g$ is the identity for a Gaussian response and the logit for a dichotomous response. Dichotomous coefficient surfaces are multiplied by $0.25$ before the responses are drawn. Both samples use $\mathrm{SNR}_B=\mathrm{SNR}_\epsilon=1$, bootstrap $B=50$, and $M=10000$.
 
 ```bash
 Rscript demo_synthetic.R
@@ -153,7 +162,7 @@ Three-dimensional estimates of the dichotomous slope:
   <img src="output/synthetic/binomial_slope.jpeg" width="720" />
 </p>
 
-On this seed the Gaussian tests of \(H_0:\beta(s,t)=0\) return `0.000488` for both the intercept and the slope under TSE-OLS and TSE-Huber. Integrated squared error is 0.339 and 0.180 for the Gaussian intercept and slope under TSE-OLS (0.282 and 0.167 under TSE-Huber). The dichotomous fits use the logistic-normal integral link; the demo prints their integrated squared error, coverage, and p-values and writes them with the fits to `output/synthetic/`. The dichotomous figure below comes from an earlier conditional-logit release; rerun `demo_synthetic.R` to regenerate it with `gfmm2d_binomial()`.
+On this seed the Gaussian tests of $H_0:\beta(s,t)=0$ return `0.000100` for both the intercept and the slope under TSE-OLS and TSE-Huber. Integrated squared error is 0.339 and 0.180 for the Gaussian intercept and slope under TSE-OLS (0.282 and 0.167 under TSE-Huber). The dichotomous fits use the logistic-normal integral link: integrated squared error is 0.030 (intercept) and 0.028 (slope) under TSE-ML and 0.033 and 0.033 under TSE-RQL, and both methods reject $H_0$ with p = `0.000100` for both coefficients. The demo writes the fits and the metrics to `output/synthetic/`.
 
 ## Files
 
@@ -165,7 +174,7 @@ On this seed the Gaussian tests of \(H_0:\beta(s,t)=0\) return `0.000488` for bo
 * `R/src/gfmm2d_gaussian.R`: `gfmm2d_gaussian()` for Gaussian responses.
 * `R/src/gfmm2d_binomial.R`: `gfmm2d_binomial()` for dichotomous responses (logistic-normal integral link).
 * `R/src/utils.R`: FPCA, B-spline regression, and the Gaussian bootstrap wrapper.
-* `R/src/hypothesis_testing.R`: `pvalues.gfmm2d()`.
+* `R/src/hypothesis_testing.R`: `pvalues.gfmm2d()` and `pvalues.gfmm2d_bisection()`, the two inversions of the simultaneous band.
 * `R/helpers/sim_generate.R`: synthetic data and the true coefficient surfaces.
 * `R/helpers/evaluate.R`: integrated squared error, coverage, and band width.
 * `R/helpers/plot_synthetic.R`: three-dimensional synthetic surfaces.

@@ -23,7 +23,7 @@ source(file.path(demo_dir, "R", "helpers", "plot_synthetic.R"))
 ## H0: beta(s,t) = 0 for the intercept and the slope.
 test_coefficients <- function(fits, const = 0) {
   rows <- lapply(fits, function(item) {
-    p <- pvalues.gfmm2d(item$fit, const = const, tol = 0.001, delta = 0)
+    p <- pvalues.gfmm2d(item$fit, const = const)
     data.frame(
       method = item$name,
       intercept = unname(p[1]),

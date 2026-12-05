@@ -9,7 +9,11 @@
 #' @param knots=c(Sknots,Tknots) the number of knots for S and T
 #' @param analytic whether to use analytical inference, only for Gaussian response
 #' @param bootstrap.opt bootstrapping options
-#' @param bandwidth.control correlation correction and adjustment for confidence bands bandwidth control 
+#' @param bandwidth.control correlation correction and adjustment for confidence bands bandwidth control
+#' @param scb.control list of two positive constants: \code{gamma} (standard
+#'   error inflation, default 1.2) and \code{null.scale} (divisor of the
+#'   simulated sup-null covariance, default 2.4); a non-NULL
+#'   \code{bandwidth.control$adjust} overrides \code{null.scale}.
 #' @param pcb whether to obtain covariance estimates and pointiwse confidence bands (PCB), default is TRUE
 #' @param scb whether to obtain simultaneous confidence bands (SCB), default is FALSE
 #' @param silence whether to suppress logging information during program running, default is FALSE
@@ -27,12 +31,26 @@ gfmm2d_gaussian <- function(formula,
                             analytic = FALSE,
                             bootstrap.opt = list(B = 50, M = 10000, method = "nonparametric"),
                             bandwidth.control = list(d = 2, adjust = NULL, correct = 1),
+                            scb.control = list(gamma = 1.2, null.scale = 2.4),
                             pcb = TRUE,
                             scb = FALSE,
                             parallel = FALSE,
                             silence = FALSE)
 {
-  
+  if (is.null(scb.control$gamma)) scb.control$gamma <- 1.2
+  if (is.null(scb.control$null.scale)) scb.control$null.scale <- 2.4
+  if (!is.null(bandwidth.control$adjust)) scb.control$null.scale <- bandwidth.control$adjust
+  if (!is.numeric(scb.control$gamma) || length(scb.control$gamma) != 1 ||
+      !is.finite(scb.control$gamma) || scb.control$gamma <= 0) {
+    stop("scb.control$gamma must be a positive finite scalar.")
+  }
+  if (!is.numeric(scb.control$null.scale) || length(scb.control$null.scale) != 1 ||
+      !is.finite(scb.control$null.scale) || scb.control$null.scale <= 0) {
+    stop("scb.control$null.scale must be a positive finite scalar.")
+  }
+  gamma <- scb.control$gamma
+  null.scale <- scb.control$null.scale
+
   ##dplyr  organize lapply results
   #parallel mclapply
   #mgcv tensor product smoothing
@@ -343,8 +361,6 @@ gfmm2d_gaussian <- function(formula,
       if (!silence) cat(paste("bootstrapping finished \n"))
       t_boot <- proc.time()
       
-      gamma <- 1.2
-
       ## obtain bootstrap variance
       cov.beta.ts.tilde <- array(0, dim = c(T*S, T*S, length(betaHat)))
       for (p in 1:length(betaHat)){
@@ -411,7 +427,7 @@ gfmm2d_gaussian <- function(formula,
         ker.boot[[p]] <- bsplineT.boot$ker
       }
       rm(betaHat.boot.p, betaHat.boot.p.demean)
-      
+
       for(p in 1:length(qn)){
         if(analytic){
           sp <- sqrt(diag(cov.beta.ts.hat[,,p]))
@@ -423,8 +439,7 @@ gfmm2d_gaussian <- function(formula,
         for(j in 1:JB){
           #since extra variance is brought by B-spline regression,
           #we need to remove it, which reduces the varaince
-          ifelse(is.null(bandwidth.control$adjust), Sig <- 1/(B*2.4)*ker.boot[[p]][j,,],
-                 Sig <- 1/(B*bandwidth.control$adjust)*ker.boot[[p]][j,,])
+          Sig <- 1/(B*null.scale)*ker.boot[[p]][j,,]
           d <- bandwidth.control$d #length of removing tail 
           Sig.r.t <- Sig[-c(1:d,(ncol(Bt)-d+1):ncol(Bt)), -c(1:d,(ncol(Bt)-d+1):ncol(Bt))] #remove tail problems
           Bt.r <- Bt[,-c(1:d,(ncol(Bt)-d+1):ncol(Bt))] #remove tail problems
@@ -443,7 +458,7 @@ gfmm2d_gaussian <- function(formula,
         qmdvar <- lapply(1:M, function(m) abs(betaHat.boot.p[[m]] - betaHat[[p]])/array(sp, dim=c(T,S)))
         qmstar <- lapply(1:M, function(m) max(qmdvar[[m]]))
         vm[p,] <- unlist(qmstar)
-        qn[p] <- quantile(vm[p,], 0.95) 
+        qn[p] <- quantile(vm[p,], 0.95)
       }
     }
     ## results for pcb/scb

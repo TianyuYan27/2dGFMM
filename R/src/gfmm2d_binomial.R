@@ -63,6 +63,10 @@
 #' @param bandwidth.control correlation correction and adjustment for
 #'   confidence band bandwidth control: d = tail trimming, adjust = variance
 #'   adjustment
+#' @param scb.control list of two positive constants: \code{gamma} (standard
+#'   error inflation, default 1.5) and \code{null.scale} (divisor of the
+#'   simulated sup-null covariance, default 3.2); a non-NULL
+#'   \code{bandwidth.control$adjust} overrides \code{null.scale}.
 #' @param gh.n number of Gauss-Hermite quadrature nodes for the integral link
 #' @param robust.c tuning constant for the Huber score in Mqle
 #' @param robust.wx covariate weights for glmrob: "none" or "covMcd"
@@ -91,6 +95,7 @@ gfmm2d_binomial <- function(formula,
                             variance.control = list(window = c(1, 3), hs = NULL, ht = NULL, nAGQ = 7L),
                             bootstrap.opt = list(B = 50, M = 10000, method = "nonparametric"),
                             bandwidth.control = list(d = 2, adjust = NULL),
+                            scb.control = list(gamma = 1.5, null.scale = 3.2),
                             gh.n = 40L,
                             robust.c = 1.345,
                             robust.wx = "none",
@@ -100,6 +105,20 @@ gfmm2d_binomial <- function(formula,
                             silence = FALSE,
                             keep_diagnostics = TRUE)
 {
+  if (is.null(scb.control$gamma)) scb.control$gamma <- 1.5
+  if (is.null(scb.control$null.scale)) scb.control$null.scale <- 3.2
+  if (!is.null(bandwidth.control$adjust)) scb.control$null.scale <- bandwidth.control$adjust
+  if (!is.numeric(scb.control$gamma) || length(scb.control$gamma) != 1 ||
+      !is.finite(scb.control$gamma) || scb.control$gamma <= 0) {
+    stop("scb.control$gamma must be a positive finite scalar.")
+  }
+  if (!is.numeric(scb.control$null.scale) || length(scb.control$null.scale) != 1 ||
+      !is.finite(scb.control$null.scale) || scb.control$null.scale <= 0) {
+    stop("scb.control$null.scale must be a positive finite scalar.")
+  }
+  gamma <- scb.control$gamma
+  null.scale <- scb.control$null.scale
+
   if (isTRUE(scb) && !isTRUE(pcb)) {
     stop("Simultaneous bands reuse the pointwise bootstrap fit; set pcb = TRUE.")
   }
@@ -360,8 +379,7 @@ gfmm2d_binomial <- function(formula,
     eta_var_source = if (eta_var_supplied) "user" else "local_glmer",
     variance_window = if (is.null(variance_summary)) NULL else
       c(variance_summary$window_s, variance_summary$window_t),
-    gamma = 1.5,
-    gamma_meaning = "original binomial bootstrap inflation, not a conditional-coefficient correction"
+    gamma = gamma, null.scale = null.scale
   )
 
   if (!pcb) {
@@ -403,7 +421,6 @@ gfmm2d_binomial <- function(formula,
   if (!silence) cat("bootstrapping finished:", sum(ok), "of", B, "\n")
   t_boot <- proc.time()
 
-  gamma <- 1.5
   P <- length(betaHat)
   cov.beta.ts.hat <- array(0, dim = c(Tlen * S, Tlen * S, P))
   for (p in seq_len(P)) {
@@ -431,8 +448,8 @@ gfmm2d_binomial <- function(formula,
     if (!silence) cat("Step 4: simultaneous confidence bands\n")
     bands <- gfmm2d_binomial_scb(
       betaHat = betaHat, betaHat.boot = betaHat.boot, cov.beta.ts.hat = cov.beta.ts.hat,
-      Bt = as.matrix(B1), S = S, Tlen = Tlen, gamma = gamma, M = bootstrap.opt$M,
-      bandwidth.control = bandwidth.control
+      Bt = as.matrix(B1), S = S, Tlen = Tlen, gamma = gamma, null.scale = null.scale,
+      M = bootstrap.opt$M, bandwidth.control = bandwidth.control
     )
     qn <- bands$qn
     vm <- bands$vm
@@ -819,7 +836,7 @@ b_lm <- function(size, Bt, pc.s, xiEst) {
 ## Original simultaneous-band Monte Carlo. gamma is removed from the standard
 ## error here, matching the non-analytic branch of gfmm2d_gaussian().
 gfmm2d_binomial_scb <- function(betaHat, betaHat.boot, cov.beta.ts.hat, Bt, S, Tlen,
-                                gamma, M, bandwidth.control) {
+                                gamma, null.scale, M, bandwidth.control) {
   needed <- c("fdapace", "mvtnorm", "refund")
   missing <- needed[!vapply(needed, requireNamespace, logical(1), quietly = TRUE)]
   if (length(missing) > 0) {
@@ -853,8 +870,7 @@ gfmm2d_binomial_scb <- function(betaHat, betaHat.boot, cov.beta.ts.hat, Bt, S, T
     sp <- sqrt(diag(cov.beta.ts.hat[, , p]) / gamma)
     qm <- lapply(seq_len(M), function(m) array(0, dim = c(Tlen, S)))
     for (j in seq_len(dim(ker.boot[[p]])[1])) {
-      scale <- if (is.null(bandwidth.control$adjust)) 3.2 else bandwidth.control$adjust
-      Sig <- ker.boot[[p]][j, , ] / (B * scale)
+      Sig <- ker.boot[[p]][j, , ] / (B * null.scale)
       Sig.r.t <- Sig[keep, keep, drop = FALSE]
       Sig.r <- refund::fbps(Sig.r.t, knots = round(ncol(Bt.r) / 1.5))$Yhat
       sigma <- if (isSymmetric(Sig.r)) Sig.r else Sig.r.t

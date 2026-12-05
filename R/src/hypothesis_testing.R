@@ -1,65 +1,93 @@
 #' P-values for testing H0: beta(s,t) = const
 #'
-#' @param object gfmm2d model
+#' The p-value is the smallest significance level alpha at which the
+#' (1 - alpha) simultaneous confidence band excludes `const` somewhere on the
+#' (s, t) grid. Writing vm for the simulated sup-null distribution stored in the
+#' fit, that smallest alpha is
+#'
+#'   P( vm >= max_{(s,t)} |betaHat(s,t) - const| / se(s,t) ),
+#'
+#' computed directly from the empirical distribution of `vm`.
+#'
+#' @param object gfmm2d model with `betaHat`, `betaHat.cov` and `vm`
 #' @param const the constant value for the null hypothesis, default is 0 to test no effects
-#' @param tol tolerance of difference for binary search algorithm, default is 0.01
-#' @param sig_level significance level for the hypothesis test, default is 0.05
-#' @param delta difference between alpha from upper bound and lower bound, only used for algorithm correction
 #' @return p-values of all covariates in gfmm2d model
 
-pvalues.gfmm2d <- function(object, const = 0, tol = 0.01, sig_level = 0.05, delta = 0.6) {
+pvalues.gfmm2d <- function(object, const = 0) {
   vm <- object$vm
-  p_values <- rep(0, nrow(vm))
-  for (p in 1:length(p_values)) {
-    betaHat <- object$betaHat[[p]]
-    betaHat.var <- object$betaHat.cov[, , p]
+  M <- ncol(vm)
+  p_values <- rep(1, nrow(vm))
+  for (p in seq_len(nrow(vm))) {
+    betaHat <- as.vector(object$betaHat[[p]])
+    se <- sqrt(diag(object$betaHat.cov[, , p]))
+    # Observed sup statistic, on the same scale as the simulated null distribution.
+    stat <- max(abs(betaHat - const) / se)
+    # Finite-M correction of P(vm >= stat): (r + 1) / (M + 1).
+    p_values[p] <- (1 + sum(vm[p, ] >= stat)) / (M + 1)
+  }
+  p_values
+}
 
-    alpha_left <- 0
-    alpha_right <- 1
-    while (alpha_right - alpha_left > tol) {
-      alpha <- (alpha_left + alpha_right) / 2
-      qn <- quantile(vm[p, ], 1 - alpha)
-      betaHat.up <- as.vector(betaHat) + qn * sqrt(diag(betaHat.var))
-      # Widen the band when any upper bound falls below const.
-      if (any(betaHat.up < const)) {
-        alpha_right <- alpha
-      } else {
-        # Narrow the band when every upper bound stays above const.
-        alpha_left <- alpha
-      }
-    }
-    alpha_high <- (alpha_left + alpha_right) / 2
-
-    alpha_left <- 0
-    alpha_right <- 1
-    while (alpha_right - alpha_left > tol) {
-      alpha <- (alpha_left + alpha_right) / 2
-      qn <- quantile(vm[p, ], 1 - alpha)
-      betaHat.low <- as.vector(betaHat) - qn * sqrt(diag(betaHat.var))
-      # Widen the band when any lower bound falls above const.
-      if (any(betaHat.low > const)) {
-        alpha_right <- alpha
-      } else {
-        # Narrow the band when every lower bound stays below const.
-        alpha_left <- alpha
-      }
-    }
-    alpha_low <- (alpha_left + alpha_right) / 2
-
-    print(paste0("alpha_low =", alpha_low, " alpha_high =", alpha_high))
-
-    # When the bounds are close and at least one alpha is below the significance
-    # level, report the larger alpha if only one side is significant, and the
-    # smaller alpha if both are. Otherwise report the smaller alpha.
-    if ((alpha_low < sig_level | alpha_high < sig_level) & abs(alpha_high - alpha_low) < delta) {
-      if (alpha_low < sig_level & alpha_high < sig_level) {
-        p_values[p] <- min(alpha_high, alpha_low)
-      } else {
-        p_values[p] <- max(alpha_high, alpha_low)
-      }
+#' Smallest alpha at which one side of the SCB excludes `const`
+#'
+#' Binary search on alpha for one side of the simultaneous band, used by
+#' [pvalues.gfmm2d_bisection()]. See [pvalues.gfmm2d()] for the direct
+#' inversion, which gives the same answer.
+#'
+#' @param v simulated sup-null draws for one coefficient
+#' @param betaHat estimated coefficient surface, as a vector
+#' @param se standard errors, as a vector
+#' @param const null value
+#' @param side "upper" (test betaHat + q se < const) or "lower"
+#' @param tol tolerance on alpha
+#' @keywords internal
+#' @noRd
+.scb_alpha_bisection <- function(v, betaHat, se, const, side, tol) {
+  alpha_left <- 0
+  alpha_right <- 1
+  while (alpha_right - alpha_left > tol) {
+    alpha <- (alpha_left + alpha_right) / 2
+    # type = 1 makes the empirical quantile agree with P(vm >= stat);
+    # the default type = 7 interpolates and shifts alpha by O(1/M).
+    qn <- quantile(v, 1 - alpha, type = 1, names = FALSE)
+    hit <- if (side == "upper") {
+      any(betaHat + qn * se < const)
     } else {
-      p_values[p] <- min(alpha_high, alpha_low)
+      any(betaHat - qn * se > const)
     }
+    # Widen the band when it already excludes const; otherwise narrow it.
+    if (hit) alpha_right <- alpha else alpha_left <- alpha
+  }
+  (alpha_left + alpha_right) / 2
+}
+
+#' P-values via binary search on the simultaneous confidence band
+#'
+#' Same target quantity as [pvalues.gfmm2d()] -- the smallest alpha at which the
+#' (1 - alpha) SCB excludes `const` -- but obtained by inverting the band with
+#' two binary searches instead of counting the simulated null draws.
+#'
+#' The empirical quantile uses type = 1, matching P(vm >= stat). Alpha is
+#' snapped to the nearest null-draw count, r = round(M * alpha), and returned
+#' as (r + 1) / (M + 1), the same finite-M correction used by
+#' [pvalues.gfmm2d()]. `tol` defaults to the Monte Carlo resolution 1/(M + 1).
+#'
+#' @inheritParams pvalues.gfmm2d
+#' @param tol tolerance on alpha; default 1/(M + 1)
+#' @return p-values of all covariates in gfmm2d model
+pvalues.gfmm2d_bisection <- function(object, const = 0, tol = NULL) {
+  vm <- object$vm
+  M <- ncol(vm)
+  if (is.null(tol)) tol <- 1 / (M + 1)
+  p_values <- rep(1, nrow(vm))
+  for (p in seq_len(nrow(vm))) {
+    betaHat <- as.vector(object$betaHat[[p]])
+    se <- sqrt(diag(object$betaHat.cov[, , p]))
+    alpha_high <- .scb_alpha_bisection(vm[p, ], betaHat, se, const, "upper", tol)
+    alpha_low <- .scb_alpha_bisection(vm[p, ], betaHat, se, const, "lower", tol)
+    alpha <- min(alpha_low, alpha_high)
+    r <- round(M * alpha)
+    p_values[p] <- (r + 1) / (M + 1)
   }
   p_values
 }

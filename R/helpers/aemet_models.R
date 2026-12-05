@@ -71,6 +71,6 @@ fit_temperature <- function(formula, data, S, knots,
     scb = TRUE
   )
   print(fit$qn)
-  print(pvalues.gfmm2d(fit, const = 0, tol = 0.001, delta = 0))
+  print(pvalues.gfmm2d(fit, const = 0))
   fit
 }
